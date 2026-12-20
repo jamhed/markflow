@@ -23,7 +23,7 @@ async function readEntries(baseUrl: string, entryFile: string): Promise<Item[]> 
 			entries.set(meta.path_name, {
 				link: `${base}/${meta.path_name.replace(/^\//, '')}`,
 				date,
-				title: meta.title,
+				title: meta.title ?? meta.path_name,
 				description: meta.description
 			});
 		} catch (error) {
@@ -47,7 +47,7 @@ export const makeFeed = async (
 	rootDir: string = DEFAULT_PAGES_DIR
 ): Promise<Feed> => {
 	const entry = await getEntry(rootDir);
-	const root = await readContent(entry);
+	const root = await readContent(entry, false, false);
 
 	const feed = new Feed({
 		id: baseUrl,
