@@ -62,10 +62,13 @@ function markedInstance(): Marked {
  */
 export class Processor {
 	protected tokenNumber: number;
+	/** Nesting depth inside list items and table cells (0 outside them) */
+	protected containerDepth: number;
 	public meta: Record<string, unknown>;
 
 	constructor() {
 		this.tokenNumber = 0;
+		this.containerDepth = 0;
 		this.meta = {};
 	}
 
@@ -103,9 +106,7 @@ export class Processor {
 
 			if (dispatchResult === undefined) {
 				// Default behavior: recurse into nested tokens
-				if (this.isGenericToken(token) && token.tokens) {
-					token.tokens = await this.processAllTokens(token.tokens);
-				}
+				await this.processChildren(token);
 				result.push(token);
 				continue;
 			}
@@ -117,9 +118,7 @@ export class Processor {
 
 			if (typeof dispatchResult === 'boolean') {
 				// true: keep token, but still recurse into children
-				if (this.isGenericToken(token) && token.tokens) {
-					token.tokens = await this.processAllTokens(token.tokens);
-				}
+				await this.processChildren(token);
 				result.push(token);
 			} else {
 				// Token: replace with returned token
@@ -128,6 +127,63 @@ export class Processor {
 		}
 
 		return result;
+	}
+
+	/**
+	 * Processes the nested tokens of a token, including list items and table cells
+	 * @param token - Token whose children to process
+	 */
+	protected async processChildren(token: Token): Promise<void> {
+		if (token.type === 'list') {
+			const list = token as Tokens.List;
+			const items: Tokens.ListItem[] = [];
+			for (const item of list.items) {
+				if (await this.processContainer(item, () => this.listitem(item))) {
+					items.push(item);
+				}
+			}
+			list.items = items;
+		} else if (token.type === 'table') {
+			const table = token as Tokens.Table;
+			for (const cell of [...table.header, ...table.rows.flat()]) {
+				if (!(await this.processContainer(cell, () => this.tablecell(cell)))) {
+					// Why: dropping a cell would misalign the table, so it is emptied instead
+					cell.tokens = [];
+					cell.text = '';
+				}
+			}
+		} else if (this.isGenericToken(token) && token.tokens) {
+			token.tokens = await this.processAllTokens(token.tokens);
+		}
+	}
+
+	/**
+	 * Dispatches a list item or table cell to its handler and processes its content
+	 * - undefined/true: keep it and process its tokens
+	 * - false: drop it
+	 * - Token: keep it, with the returned token as its only content
+	 * @returns false if the item should be dropped
+	 */
+	private async processContainer(
+		item: Tokens.ListItem | Tokens.TableCell,
+		handler: () => Dispatch
+	): Promise<boolean> {
+		this.tokenNumber++;
+		const dispatchResult = await handler();
+		if (dispatchResult === false) {
+			return false;
+		}
+		if (dispatchResult === undefined || dispatchResult === true) {
+			this.containerDepth++;
+			try {
+				item.tokens = await this.processAllTokens(item.tokens);
+			} finally {
+				this.containerDepth--;
+			}
+		} else {
+			item.tokens = [dispatchResult];
+		}
+		return true;
 	}
 
 	/**

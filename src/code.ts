@@ -1,6 +1,29 @@
 import type { Token, Tokens } from 'marked';
-import { type BundledTheme, codeToHtml } from 'shiki';
+import { type BundledTheme, bundledLanguages, codeToHtml } from 'shiki';
+import { logger } from './logger.js';
 import { Processor } from './processor.js';
+
+/**
+ * Languages shiki handles without a grammar
+ */
+const PLAIN_LANGUAGES = new Set(['text', 'txt', 'plain', 'plaintext', 'ansi']);
+
+/**
+ * Resolves a fence info string to a language shiki can highlight, falling back to 'text'
+ * @param info - Fence info string, e.g. `ts title="a.ts"`
+ * @returns Language id
+ */
+function resolveLanguage(info: string | undefined): string {
+	const language = info?.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+	if (!language) {
+		return 'text';
+	}
+	if (PLAIN_LANGUAGES.has(language) || Object.hasOwn(bundledLanguages, language)) {
+		return language;
+	}
+	logger.warn(`Unknown code language "${language}", rendering as text`);
+	return 'text';
+}
 
 /**
  * Default syntax highlighting theme
@@ -52,7 +75,7 @@ export class CodeProcessor extends Processor {
 	 * @returns HTML token with syntax-highlighted code
 	 */
 	protected async code(token: Tokens.Code): Promise<boolean | Token> {
-		const language = token.lang || 'text';
+		const language = resolveLanguage(token.lang);
 		const html = await codeToHtml(token.text, {
 			lang: language,
 			...this.themeOptions
