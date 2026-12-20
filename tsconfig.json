@@ -19,6 +19,7 @@
 		"declaration": true,
 		"declarationMap": true,
 		"sourceMap": true,
+		"rootDir": "src",
 		"outDir": "dist",
 
 		// Interop and compatibility
