@@ -18,6 +18,31 @@ function logGitError(error: Error, message: string): void {
 	});
 }
 
+type GitLocation = { gitdir: string; ref: string } | undefined;
+let gitLocation: Promise<GitLocation> | undefined;
+
+async function resolveGitLocation(): Promise<GitLocation> {
+	if ((await fs.stat('.git')).isDirectory()) return undefined;
+
+	const pointer = (await fs.readFile('.git', 'utf8')).trim();
+	const location = /^gitdir:\s*(.+)$/.exec(pointer)?.[1];
+	if (!location) throw new Error('Invalid .git file');
+
+	const worktree = Path.resolve(location);
+	const common = (await fs.readFile(Path.join(worktree, 'commondir'), 'utf8')).trim();
+	if (!common) throw new Error('Empty worktree commondir');
+
+	const gitdir = Path.resolve(worktree, common);
+	const head = (await fs.readFile(Path.join(worktree, 'HEAD'), 'utf8')).trim();
+	if (/^[0-9a-f]{40}$/.test(head)) return { gitdir, ref: head };
+	if (!head.startsWith('ref: refs/heads/') || head.includes('..')) {
+		throw new Error('Invalid worktree HEAD');
+	}
+
+	const ref = await git.resolveRef({ fs, gitdir, ref: head.slice(5) });
+	return { gitdir, ref };
+}
+
 /**
  * Retrieves git metadata for a file system entry
  * Extracts creation date, modification date, and author from git history
@@ -35,7 +60,8 @@ export async function getGitMeta(entry: FSEntry): Promise<FolderEntryMeta> {
 	let commits: ReadCommitResult[];
 
 	try {
-		commits = await git.log({ fs, dir: '.', filepath: entry.path });
+		gitLocation ??= resolveGitLocation();
+		commits = await git.log({ fs, dir: '.', ...(await gitLocation), filepath: entry.path });
 	} catch (error: unknown) {
 		logGitError(error as Error, 'Failed to retrieve git history');
 		return meta;
