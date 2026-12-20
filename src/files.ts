@@ -30,9 +30,8 @@ export async function loadJSON<T = unknown>(path: string): Promise<T> {
  * @returns URL slug without file extension
  */
 export function makeSlug(filePath: string, baseDir: string): string {
-	const relativePath = Path.relative(baseDir, filePath);
-	const slug = relativePath.replace(Path.extname(relativePath), '');
-	return slug;
+	const relativePath = Path.relative(baseDir, filePath).replace(/\\/g, '/');
+	return relativePath.replace(/\.md$/i, '');
 }
 
 /**
@@ -65,15 +64,36 @@ export async function readEntryContent(entry: FSEntry): Promise<string> {
  * @throws Error if folder cannot be read
  */
 export async function listFolder(path: string, recursive: boolean = false): Promise<FSEntry[]> {
+	return listFolderVisited(path, recursive, new Set());
+}
+
+/**
+ * Lists a folder, skipping hidden entries and directories already visited by real path
+ */
+async function listFolderVisited(
+	path: string,
+	recursive: boolean,
+	visited: Set<string>
+): Promise<FSEntry[]> {
 	const entries: FSEntry[] = [];
 	try {
+		if (recursive) {
+			visited.add(await fs.realpath(path));
+		}
 		const pathFiles = await fs.readdir(path);
 		for (const file of pathFiles) {
+			if (file.startsWith('.')) {
+				continue;
+			}
 			const fullPath = Path.join(path, file);
 			const stats = await fs.stat(fullPath);
 
 			if (recursive && stats.isDirectory()) {
-				const subEntries = await listFolder(fullPath, recursive);
+				// Why: symlinked directories are followed, but a loop back to a visited one is not
+				if (visited.has(await fs.realpath(fullPath))) {
+					continue;
+				}
+				const subEntries = await listFolderVisited(fullPath, recursive, visited);
 				entries.push(...subEntries);
 			} else {
 				entries.push({ path: fullPath, stats });
