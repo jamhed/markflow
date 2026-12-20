@@ -1,6 +1,7 @@
 import { CORE_SCHEMA, load, timestampTag } from 'js-yaml';
 import { Lexer, type Token, type Tokens } from 'marked';
 import { Processor, type Dispatch } from './processor.js';
+import logger from './logger.js';
 
 /**
  * Basic metadata for file system entries
@@ -67,8 +68,11 @@ function tokenToText(token: Token): string {
 	return 'text' in token ? (token as { text: string }).text : '';
 }
 
-/** Keys a frontmatter paragraph may use */
-const FRONTMATTER_KEY = /^[a-z_][a-z0-9_-]*$/;
+/** Keys a frontmatter paragraph may use: identifiers starting lowercase (camelCase allowed) */
+const FRONTMATTER_KEY = /^[a-z_][A-Za-z0-9_-]*$/;
+
+/** A `key: value` line */
+const KEY_VALUE_LINE = /^\s*[A-Za-z_][\w-]*\s*:/;
 
 /** A `---` frontmatter delimiter line */
 const DELIMITER_LINE = /^---[ \t]*$/;
@@ -94,7 +98,7 @@ function parseFrontmatter(yaml: string): Record<string, unknown> | undefined {
 
 /**
  * Whether a parsed first paragraph is frontmatter rather than prose:
- * every key is a lowercase identifier, and a single-line paragraph is not
+ * every key is an identifier starting lowercase, and a single-line paragraph is not
  * a single key whose value is a sentence (contains a space and ends with . ! ? or …)
  */
 function isParagraphFrontmatter(raw: string, data: Record<string, unknown>): boolean {
@@ -115,7 +119,7 @@ function isParagraphFrontmatter(raw: string, data: Record<string, unknown>): boo
 /**
  * Processor that extracts metadata from markdown documents
  * - Parses `---` delimited YAML frontmatter at the start of the document
- * - Otherwise parses YAML frontmatter from the first paragraph (lowercase keys only)
+ * - Otherwise parses YAML frontmatter from the first paragraph (keys starting lowercase)
  * - Extracts title from the first H1 when it is the first top-level block (frontmatter title wins)
  * - Extracts description from first text paragraph
  */
@@ -267,7 +271,31 @@ export class MetaProcessor extends Processor {
 				this.skipToken = true;
 				return false;
 			}
-			this.meta.description = await this.tokenToString(token);
+			if (
+				data &&
+				isParagraphFrontmatter(
+					token.raw,
+					Object.fromEntries(
+						Object.entries(data).map(([key, value]) => [
+							key.charAt(0).toLowerCase() + key.slice(1),
+							value
+						])
+					)
+				) &&
+				token.raw
+					.trim()
+					.split('\n')
+					.every((line) => KEY_VALUE_LINE.test(line))
+			) {
+				logger.warn(
+					{ keys: Object.keys(data) },
+					'First paragraph looks like frontmatter but a key does not start lowercase; rendering it as text'
+				);
+			}
+			// Why: an explicit frontmatter description wins over body text
+			if (!this.meta.description) {
+				this.meta.description = await this.tokenToString(token);
+			}
 		}
 
 		// Use second paragraph as description if we don't have one yet
