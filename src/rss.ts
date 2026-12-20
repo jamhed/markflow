@@ -1,19 +1,37 @@
-import { Feed } from 'feed';
+import { Feed, type Item } from 'feed';
 import * as fs from 'fs/promises';
 import { SitemapStream, streamToPromise } from 'sitemap';
 import { readContent } from './parser.js';
 import { getEntry } from './files.js';
 import { DEFAULT_PAGES_DIR } from './constants.js';
+import logger from './logger.js';
 
-/**
- * Interface for sitemap entry metadata (matches the JSON format)
- */
-interface SitemapEntryMeta {
-	path_name: string;
-	created_ts: number;
-	modified_ts: number;
-	title: string;
-	description?: string;
+async function readEntries(baseUrl: string, entryFile: string): Promise<Item[]> {
+	const entries = new Map<string, Item>();
+	const fileContent = await fs.readFile(entryFile, 'utf8');
+	const base = baseUrl.replace(/\/$/, '');
+
+	for (const [index, line] of fileContent.split(/\r?\n/).entries()) {
+		if (line.length === 0) continue;
+
+		try {
+			const meta = JSON.parse(line);
+			const date = new Date(Math.max(meta.created_ts, meta.modified_ts) * 1000);
+			if (typeof meta.path_name !== 'string' || Number.isNaN(date.getTime())) {
+				throw new Error('Invalid path or timestamp');
+			}
+			entries.set(meta.path_name, {
+				link: `${base}/${meta.path_name.replace(/^\//, '')}`,
+				date,
+				title: meta.title,
+				description: meta.description
+			});
+		} catch (error) {
+			logger.warn({ file: entryFile, line: index + 1, error }, 'Skipping malformed sitemap entry');
+		}
+	}
+
+	return [...entries.values()];
 }
 
 /**
@@ -39,25 +57,9 @@ export const makeFeed = async (
 		copyright: 'All rights reserved'
 	});
 
-	const fileContent = await fs.readFile(entryFile, 'utf8');
-	const lines = fileContent.split(/\r?\n/);
-
-	for (const line of lines) {
-		if (line.length === 0) continue;
-
-		try {
-			const meta = JSON.parse(line) as SitemapEntryMeta;
-			feed.addItem({
-				link: baseUrl + meta.path_name,
-				date: new Date(Math.max(meta.created_ts, meta.modified_ts) * 1000),
-				title: meta.title,
-				description: meta.description
-			});
-		} catch (_error) {
-			// Skip malformed lines
-			continue;
-		}
-	}
+	const entries = await readEntries(baseUrl, entryFile);
+	entries.sort((a, b) => b.date.getTime() - a.date.getTime());
+	for (const item of entries) feed.addItem(item);
 
 	return feed;
 };
@@ -70,22 +72,8 @@ export const makeFeed = async (
  */
 export const makeSitemap = async (baseUrl: string, entryFile: string): Promise<Buffer> => {
 	const stream = new SitemapStream({ hostname: baseUrl });
-	const fileContent = await fs.readFile(entryFile, 'utf8');
-	const lines = fileContent.split(/\r?\n/);
-
-	for (const line of lines) {
-		if (line.length === 0) continue;
-
-		try {
-			const meta = JSON.parse(line) as SitemapEntryMeta;
-			stream.write({
-				url: baseUrl + meta.path_name,
-				lastmod: new Date(Math.max(meta.created_ts, meta.modified_ts) * 1000)
-			});
-		} catch (_error) {
-			// Skip malformed lines
-			continue;
-		}
+	for (const item of await readEntries(baseUrl, entryFile)) {
+		stream.write({ url: item.link, lastmod: item.date });
 	}
 
 	stream.end();

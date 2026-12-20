@@ -13,9 +13,10 @@ function splitPath(path: string): string[] {
 	let currentPath = path;
 
 	while (currentPath !== '.') {
-		const basename = Path.basename(currentPath);
-		currentPath = Path.dirname(currentPath);
-		fragments.unshift(basename);
+		const parent = Path.dirname(currentPath);
+		if (parent === currentPath) break;
+		fragments.unshift(Path.basename(currentPath));
+		currentPath = parent;
 	}
 
 	return fragments;
@@ -32,7 +33,7 @@ export function createLinker(baseDir: string) {
 		hooks: {
 			preprocess: async (markdown: string): Promise<string> => {
 				const pathFragments = splitPath(baseDir);
-				let currentPath = '';
+				let currentPath = Path.parse(baseDir).root;
 				let combinedMarkdown = markdown;
 
 				for (const fragment of pathFragments) {

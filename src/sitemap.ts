@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import Path from 'path';
 import type { DocumentMeta } from './meta.js';
 import { SITEMAP_OUTPUT_FILE } from './constants.js';
 
@@ -8,6 +9,7 @@ import { SITEMAP_OUTPUT_FILE } from './constants.js';
  * @param meta - Document metadata
  */
 export const writeFeedEntry = async (url: URL, meta: Partial<DocumentMeta>): Promise<void> => {
+	await fs.mkdir(Path.dirname(SITEMAP_OUTPUT_FILE), { recursive: true });
 	await fs.appendFile(
 		SITEMAP_OUTPUT_FILE,
 		JSON.stringify({
