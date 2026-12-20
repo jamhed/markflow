@@ -27,9 +27,24 @@ export type TokenHandler = (token: Token) => Dispatch;
  */
 export interface MarkedDirective {
 	extensions: TokenizerExtension[];
-	query(token: Token): Promise<void>;
-	walkTokens(token: Token): Promise<void>;
+	query?(token: Token): Promise<void>;
+	walkTokens?(token: Token): Promise<void>;
 }
+
+/**
+ * Processor methods that are not token handlers and must never be dispatched to
+ */
+const RESERVED_METHODS: ReadonlySet<string> = new Set([
+	'constructor',
+	'parse',
+	'marked',
+	'processAllTokens',
+	'processChildren',
+	'processContainer',
+	'isGenericToken',
+	'dispatchToken',
+	'generic'
+]);
 
 /**
  * Registered marked directives
@@ -87,7 +102,7 @@ export class Processor {
 	 * @returns Configured Marked instance
 	 */
 	marked(): Marked {
-		return new Marked().use({
+		return markedInstance().use({
 			async: true,
 			hooks: { processAllTokens: async (tokens: Token[]) => await this.processAllTokens(tokens) }
 		});
@@ -205,9 +220,14 @@ export class Processor {
 		this.tokenNumber++;
 
 		// Type-safe dynamic dispatch using index signature
-		const handler = (this as Record<string, unknown>)[token.type];
+		const handler = RESERVED_METHODS.has(token.type)
+			? undefined
+			: (this as Record<string, unknown>)[token.type];
 
-		if (typeof handler === 'function') {
+		if (
+			typeof handler === 'function' &&
+			handler !== (Object.prototype as Record<string, unknown>)[token.type]
+		) {
 			return (handler as TokenHandler).call(this, token);
 		}
 
