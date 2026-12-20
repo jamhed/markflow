@@ -1,4 +1,4 @@
-import { load } from 'js-yaml';
+import { CORE_SCHEMA, load, timestampTag } from 'js-yaml';
 import { type Token, type Tokens } from 'marked';
 import { Processor, type Dispatch } from './processor.js';
 
@@ -42,6 +42,11 @@ export interface DocumentMeta extends FolderEntryMeta {
 export interface MetaProcessorOptions {
 	keepHeader?: boolean;
 }
+
+/**
+ * Why: js-yaml 5's default schema no longer parses timestamps into Date objects
+ */
+const FRONTMATTER_SCHEMA = CORE_SCHEMA.withTags(timestampTag);
 
 /**
  * Type guard to check if a token has nested tokens
@@ -113,12 +118,16 @@ export class MetaProcessor extends Processor {
 	 * Processes paragraph tokens, extracting YAML frontmatter and description
 	 */
 	protected async paragraph(token: Tokens.Paragraph): Dispatch {
+		// Why: paragraphs in list items and table cells are never frontmatter or description
+		if (this.containerDepth > 0) {
+			return undefined;
+		}
 		this.paragraphCount++;
 
 		// Try to parse first paragraph as YAML frontmatter
 		if (this.paragraphCount === 1) {
 			try {
-				const parsed = load(token.raw);
+				const parsed = load(token.raw, { schema: FRONTMATTER_SCHEMA });
 
 				if (typeof parsed === 'string') {
 					// Not YAML, use as description
