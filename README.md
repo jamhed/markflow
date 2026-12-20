@@ -59,6 +59,19 @@ removeProcessor('mine'); // returns whether it was registered
 resetProcessors(); // restore the built-ins only
 ```
 
+## Strict mode
+
+`listContent` logs an entry that fails to read (a throwing processor, say) and skips it. In
+strict mode it still logs each failure, then throws an `AggregateError` of the entries' errors,
+nested pages included, so a build fails instead of silently dropping pages.
+
+```ts
+import { listContent, setStrict } from 'markflow-svelte';
+
+await listContent('pages', false, false, { strict: true }); // this call only
+setStrict(true); // default for every call without the option; isStrict() reads it
+```
+
 ## Front matter
 
 Markdown file header allows overriding metadata, either with a `---` delimited YAML block at the

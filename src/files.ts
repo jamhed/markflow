@@ -100,7 +100,7 @@ async function listFolderVisited(
 			}
 		}
 	} catch (error) {
-		logger.error({ error, path }, 'Failed to list folder');
+		logger.error({ err: error, path }, 'Failed to list folder');
 		throw new Error(`Failed to list folder ${path}: ${error}`, { cause: error });
 	}
 	return entries;
