@@ -81,7 +81,7 @@ export async function listFolder(path: string, recursive: boolean = false): Prom
 		}
 	} catch (error) {
 		logger.error({ error, path }, 'Failed to list folder');
-		throw new Error(`Failed to list folder ${path}: ${error}`);
+		throw new Error(`Failed to list folder ${path}: ${error}`, { cause: error });
 	}
 	return entries;
 }
