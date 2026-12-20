@@ -1,5 +1,5 @@
 import { CORE_SCHEMA, load, timestampTag } from 'js-yaml';
-import { type Token, type Tokens } from 'marked';
+import { Lexer, type Token, type Tokens } from 'marked';
 import { Processor, type Dispatch } from './processor.js';
 
 /**
@@ -67,22 +67,157 @@ function tokenToText(token: Token): string {
 	return 'text' in token ? (token as { text: string }).text : '';
 }
 
+/** Keys a frontmatter paragraph may use */
+const FRONTMATTER_KEY = /^[a-z_][a-z0-9_-]*$/;
+
+/** A `---` frontmatter delimiter line */
+const DELIMITER_LINE = /^---[ \t]*$/;
+
+/**
+ * Parses YAML into a plain object, or undefined when it is not one
+ */
+function parseFrontmatter(yaml: string): Record<string, unknown> | undefined {
+	let parsed: unknown;
+	try {
+		parsed = load(yaml, { schema: FRONTMATTER_SCHEMA });
+	} catch {
+		return undefined;
+	}
+	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		return undefined;
+	}
+	if (parsed instanceof Date) {
+		return undefined;
+	}
+	return { ...parsed };
+}
+
+/**
+ * Whether a parsed first paragraph is frontmatter rather than prose:
+ * every key is a lowercase identifier, and a single-line paragraph is not
+ * a single key whose value is a sentence (contains a space and ends with . ! ? or …)
+ */
+function isParagraphFrontmatter(raw: string, data: Record<string, unknown>): boolean {
+	const entries = Object.entries(data);
+	if (entries.length === 0 || !entries.every(([key]) => FRONTMATTER_KEY.test(key))) {
+		return false;
+	}
+	const [first] = entries;
+	if (first && entries.length === 1 && !raw.trim().includes('\n')) {
+		const value = first[1];
+		if (typeof value === 'string' && /\s/.test(value) && /[.!?…]$/.test(value.trim())) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Processor that extracts metadata from markdown documents
- * - Extracts title from first H1 heading
- * - Parses YAML frontmatter from first paragraph
+ * - Parses `---` delimited YAML frontmatter at the start of the document
+ * - Otherwise parses YAML frontmatter from the first paragraph (lowercase keys only)
+ * - Extracts title from the first H1 when it is the first top-level block (frontmatter title wins)
  * - Extracts description from first text paragraph
  */
 export class MetaProcessor extends Processor {
 	private headingCount: number;
 	private paragraphCount: number;
+	private depth: number;
+	private delimitedFrontmatter: boolean;
+	private contentStarted: boolean;
+	private titleTaken: boolean;
+	private skipToken: boolean;
 	public meta: Partial<DocumentMeta>;
 
 	constructor(private readonly options: MetaProcessorOptions = {}) {
 		super();
 		this.headingCount = 0;
 		this.paragraphCount = 0;
+		this.depth = 0;
+		this.delimitedFrontmatter = false;
+		this.contentStarted = false;
+		this.titleTaken = false;
+		this.skipToken = false;
 		this.meta = {};
+	}
+
+	/**
+	 * Strips `---` delimited frontmatter before processing the top-level tokens
+	 */
+	override async processAllTokens(tokens: Token[]): Promise<Token[]> {
+		this.depth++;
+		try {
+			const input = this.depth === 1 ? this.stripDelimitedFrontmatter(tokens) : tokens;
+			return await super.processAllTokens(input);
+		} finally {
+			this.depth--;
+		}
+	}
+
+	/**
+	 * Tracks whether a top-level block other than space, frontmatter or the title heading was seen
+	 */
+	protected override async dispatchToken(token: Token): Dispatch {
+		const topLevel = this.depth === 1;
+		this.skipToken = false;
+		const result = await super.dispatchToken(token);
+		if (topLevel && token.type !== 'space' && !this.skipToken) {
+			this.contentStarted = true;
+		}
+		return result;
+	}
+
+	/**
+	 * Removes frontmatter delimited by `---` lines at the very start of the document
+	 * Why: marked lexes it as an hr followed by a setext heading or paragraphs,
+	 * so the source is rebuilt from the top-level token raws
+	 */
+	private stripDelimitedFrontmatter(tokens: Token[]): Token[] {
+		const [first] = tokens;
+		if (first?.type !== 'hr' || !/^---[ \t]*(\n|$)/.test(first.raw)) {
+			return tokens;
+		}
+		const source = tokens.map((token) => token.raw).join('');
+		const lines = source.split('\n');
+		const yamlStart = (lines[0]?.length ?? 0) + 1;
+		let lineStart = yamlStart;
+		let closeStart = -1;
+		for (const line of lines.slice(1)) {
+			if (DELIMITER_LINE.test(line)) {
+				closeStart = lineStart;
+				break;
+			}
+			lineStart += line.length + 1;
+		}
+		if (closeStart < 0) {
+			return tokens;
+		}
+		const data = parseFrontmatter(source.slice(yamlStart, closeStart));
+		if (!data) {
+			return tokens;
+		}
+		const lineEnd = source.indexOf('\n', closeStart);
+		const closeEnd = lineEnd < 0 ? source.length : lineEnd;
+
+		let position = 0;
+		let consumed = 0;
+		for (const token of tokens) {
+			if (position >= closeEnd) {
+				break;
+			}
+			position += token.raw.length;
+			consumed++;
+		}
+		const rest = tokens.slice(consumed);
+		const overlap = source.slice(closeEnd, position);
+
+		Object.assign(this.meta, data);
+		this.delimitedFrontmatter = true;
+		if (overlap.trim() === '') {
+			return rest;
+		}
+		// Why: the closing delimiter ended inside a block, so the tail of that block is lexed again
+		return [...new Lexer().lex(overlap), ...rest];
 	}
 
 	/**
@@ -96,19 +231,20 @@ export class MetaProcessor extends Processor {
 
 	/**
 	 * Processes heading tokens, extracting the title from the first H1
+	 * when it is the first top-level block after optional frontmatter
 	 */
 	protected async heading(token: Tokens.Heading): Dispatch {
 		this.headingCount++;
 
-		// First H1 heading becomes the title
-		if (this.tokenNumber === 1 && this.headingCount === 1 && token.depth === 1) {
-			this.meta.title = await this.tokenToString(token);
-
-			// Remove the heading from output unless keepHeader is true
-			if (this.options.keepHeader) {
+		if (this.depth === 1 && !this.contentStarted && !this.titleTaken && token.depth === 1) {
+			this.titleTaken = true;
+			this.skipToken = true;
+			// Why: a frontmatter title wins, and the heading then stays in the output
+			if (typeof this.meta.title === 'string') {
 				return true;
 			}
-			return false;
+			this.meta.title = await this.tokenToString(token);
+			return this.options.keepHeader ? true : false;
 		}
 
 		return undefined;
@@ -124,24 +260,14 @@ export class MetaProcessor extends Processor {
 		}
 		this.paragraphCount++;
 
-		// Try to parse first paragraph as YAML frontmatter
 		if (this.paragraphCount === 1) {
-			try {
-				const parsed = load(token.raw, { schema: FRONTMATTER_SCHEMA });
-
-				if (typeof parsed === 'string') {
-					// Not YAML, use as description
-					this.meta.description = await this.tokenToString(token);
-				} else if (parsed !== null && typeof parsed === 'object') {
-					// Valid YAML frontmatter
-					this.meta = { ...this.meta, ...(parsed as Partial<DocumentMeta>) };
-					// Remove frontmatter from output
-					return false;
-				}
-			} catch {
-				// Failed to parse as YAML, use as description
-				this.meta.description = await this.tokenToString(token);
+			const data = this.delimitedFrontmatter ? undefined : parseFrontmatter(token.raw);
+			if (data && isParagraphFrontmatter(token.raw, data)) {
+				Object.assign(this.meta, data);
+				this.skipToken = true;
+				return false;
 			}
+			this.meta.description = await this.tokenToString(token);
 		}
 
 		// Use second paragraph as description if we don't have one yet

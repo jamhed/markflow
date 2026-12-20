@@ -61,7 +61,19 @@ resetProcessors(); // restore the built-ins only
 
 ## Front matter
 
-Markdown file header allows overriding metadata:
+Markdown file header allows overriding metadata, either with a `---` delimited YAML block at the
+very start of the file:
+
+```md
+---
+title: Title
+created: 2024-01-01
+---
+
+Description
+```
+
+or with a YAML first paragraph:
 
 ```md
 # Title
@@ -71,7 +83,21 @@ field: value
 Description
 ```
 
-The first header goes into `title`, and the first paragraph into `description` fields.
+- A first paragraph is frontmatter only when it parses to a YAML mapping whose keys are all
+  lowercase identifiers (`[a-z_][a-z0-9_-]*`), and, for a one-line paragraph, it is not a single
+  key whose value contains a space and ends with `.`, `!`, `?` or `…`. So `Note: this is prose.`
+  and `note: this is prose.` stay paragraphs.
+- The first H1 becomes `title` (and is removed unless `keepHeader`) when it is the first
+  top-level block after optional frontmatter; an intro paragraph before it means no title. A
+  frontmatter `title` wins: the H1 then stays in the output.
+- The first non-frontmatter paragraph goes into `description`.
+- Dates are parsed into `Date`; a frontmatter `created`/`modified` also sets
+  `createdTs`/`modifiedTs` (unix seconds). Frontmatter cannot override `slug`, `parts`, `path`,
+  `name` or `isFolder`.
+- Without frontmatter or git history, `created` is the file's birth time (its mtime where the
+  file system has none).
+- `readContentCached` re-reads an entry when its mtime, or for a folder its `_index.md` mtime,
+  changed.
 
 ## Contributing
 

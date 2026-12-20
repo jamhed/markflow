@@ -1,5 +1,6 @@
 import Path, { join } from 'path';
 import { type Stats } from 'fs';
+import { stat } from 'fs/promises';
 
 import { listFolder, makeSlug, readEntryContent, type FSEntry } from './files.js';
 import { getGitMeta } from './git.js';
@@ -8,7 +9,7 @@ import { ProcessorChain, type Processor } from './processor.js';
 import { CodeProcessor, type CodeProcessorOptions } from './code.js';
 import type { BundledTheme } from 'shiki';
 import { ContentCache } from './cache.js';
-import { DEFAULT_PAGES_DIR } from './constants.js';
+import { DEFAULT_INDEX_FILE, DEFAULT_PAGES_DIR } from './constants.js';
 import logger from './logger.js';
 
 /**
@@ -35,7 +36,12 @@ export type ProcessorFactory = () => Processor;
 /**
  * Global content cache instance
  */
-const contentCache = new ContentCache<Content>();
+const contentCache = new ContentCache<{ content: Content; version: string }>();
+
+/**
+ * Metadata keys derived from the file system that frontmatter cannot override
+ */
+const PROTECTED_META_KEYS = new Set(['slug', 'parts', 'path', 'name', 'isFolder']);
 
 /**
  * Built-in processor factories, keyed
@@ -81,11 +87,61 @@ export const makePathParts = (slug: string): PathPart[] => {
  * @returns Formatted metadata object
  */
 function filterEntryStats(stats: Stats) {
+	// Why: ctime changes on chmod and checkout; birthtime is 0 where the file system lacks it
+	const created = stats.birthtimeMs > 0 ? stats.birthtime : stats.mtime;
 	return {
 		isFolder: stats.isDirectory(),
-		createdTs: Math.floor(stats.ctime.getTime() / 1000),
-		created: stats.ctime
+		createdTs: Math.floor(created.getTime() / 1000),
+		created
 	};
+}
+
+/**
+ * Converts a frontmatter date (Date or parseable string) to unix seconds
+ * @returns Unix seconds, or undefined when the value is not a valid date
+ */
+function toUnixSeconds(value: unknown): number | undefined {
+	const time =
+		value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : NaN;
+	return Number.isNaN(time) ? undefined : Math.floor(time / 1000);
+}
+
+/**
+ * Frontmatter metadata without the protected keys, with createdTs/modifiedTs
+ * derived from frontmatter created/modified
+ */
+function frontmatterMeta(meta: Record<string, unknown>): Record<string, unknown> {
+	const result = Object.fromEntries(
+		Object.entries(meta).filter(([key]) => !PROTECTED_META_KEYS.has(key))
+	);
+	const createdTs = toUnixSeconds(result.created);
+	if (createdTs !== undefined) {
+		result.createdTs = createdTs;
+	}
+	const modifiedTs = toUnixSeconds(result.modified);
+	if (modifiedTs !== undefined) {
+		result.modifiedTs = modifiedTs;
+	}
+	return result;
+}
+
+/**
+ * Version of an entry's content: its mtime, plus the index file's mtime for a directory
+ */
+async function entryVersion(entry: FSEntry): Promise<string> {
+	const current = await stat(entry.path);
+	if (!current.isDirectory()) {
+		return String(current.mtimeMs);
+	}
+	try {
+		const index = await stat(join(entry.path, DEFAULT_INDEX_FILE));
+		return `${current.mtimeMs}:${index.mtimeMs}`;
+	} catch (error: unknown) {
+		if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+			return `${current.mtimeMs}:none`;
+		}
+		throw error;
+	}
 }
 
 /**
@@ -146,18 +202,19 @@ export function resetProcessors(): void {
 }
 
 /**
- * Reads content with caching
+ * Reads content with caching; an entry is re-read when its mtime (or its index file's) changed
  * @param entry - File system entry to read
  * @returns Cached or freshly read content
  */
 export async function readContentCached(entry: FSEntry): Promise<Content> {
+	const version = await entryVersion(entry);
 	const cached = contentCache.get(entry.path);
-	if (cached) {
-		return cached;
+	if (cached && cached.version === version) {
+		return cached.content;
 	}
 
 	const content = await readContent(entry);
-	contentCache.set(entry.path, content);
+	contentCache.set(entry.path, { content, version });
 	return content;
 }
 
@@ -169,20 +226,22 @@ export function clearContentCache(): void {
 }
 
 /**
- * Flattens nested content pages into a single array
+ * Flattens nested content pages into a single array, depth-first pre-order in input order
  * Uses iterative approach to avoid stack overflow on deep nesting
  * @param entries - Array of content entries
  * @returns Flattened array of all content including nested pages
  */
 export function flattenPages(entries: Content[]): Content[] {
 	const result: Content[] = [];
-	const stack = [...entries];
+	const stack = [...entries].reverse();
 
-	while (stack.length > 0) {
-		const entry = stack.pop()!;
+	for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
 		result.push(entry);
-		if (entry.pages.length > 0) {
-			stack.push(...entry.pages);
+		for (let i = entry.pages.length - 1; i >= 0; i--) {
+			const page = entry.pages[i];
+			if (page !== undefined) {
+				stack.push(page);
+			}
 		}
 	}
 
@@ -249,13 +308,13 @@ export async function readContent(
 	const html = await chain.parse(content);
 	const slug = makeSlug(entry.path, DEFAULT_PAGES_DIR);
 
-	const meta: ContentMeta = {
+	const base = {
 		...filterEntryStats(entry.stats),
 		...(await getGitMeta(entry)),
 		slug,
-		parts: makePathParts(slug),
-		...chain.meta
+		parts: makePathParts(slug)
 	};
+	const meta: ContentMeta = { ...base, ...frontmatterMeta(chain.meta) };
 
 	const pages =
 		(recurse || deep) && entry.stats.isDirectory()
