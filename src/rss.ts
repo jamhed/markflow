@@ -27,7 +27,10 @@ async function readEntries(baseUrl: string, entryFile: string): Promise<Item[]> 
 				description: meta.description
 			});
 		} catch (error) {
-			logger.warn({ file: entryFile, line: index + 1, error }, 'Skipping malformed sitemap entry');
+			logger.warn(
+				{ file: entryFile, line: index + 1, err: error },
+				'Skipping malformed sitemap entry'
+			);
 		}
 	}
 

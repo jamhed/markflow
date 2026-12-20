@@ -58,6 +58,30 @@ const processorFactories = new Map<string, ProcessorFactory>(builtinProcessors()
 
 let anonymousProcessorCount = 0;
 
+let strictMode = false;
+
+/**
+ * Options for listContent and readContent
+ */
+export interface ListContentOptions {
+	/** Throw an AggregateError when any entry fails to read; defaults to isStrict() */
+	readonly strict?: boolean;
+}
+
+/**
+ * Sets the default strictness of listContent: when strict, a failing entry throws instead of being skipped
+ */
+export function setStrict(strict: boolean): void {
+	strictMode = strict;
+}
+
+/**
+ * Returns the default strictness of listContent
+ */
+export function isStrict(): boolean {
+	return strictMode;
+}
+
 /**
  * Extracts created timestamp from content metadata
  */
@@ -253,13 +277,17 @@ export function flattenPages(entries: Content[]): Content[] {
  * @param path - Directory path to list
  * @param deep - Whether to deeply load nested pages
  * @param recurse - Whether to recursively process subdirectories
+ * @param options - strict: throw an AggregateError when any entry fails (default isStrict())
  * @returns Sorted array of parsed content
+ * @throws AggregateError of the entries' errors when strict and any entry failed
  */
 export async function listContent(
 	path: string,
 	deep: boolean = false,
-	recurse: boolean = false
+	recurse: boolean = false,
+	options: ListContentOptions = {}
 ): Promise<Content[]> {
+	const strict = options.strict ?? isStrict();
 	logger.info({ path }, 'Listing content');
 
 	const entries = await listFolder(path);
@@ -267,15 +295,25 @@ export async function listContent(
 		.filter((entry) => entry.path.endsWith('.md') || entry.stats.isDirectory())
 		.filter((entry) => !Path.basename(entry.path).startsWith('_'));
 
-	// Use Promise.allSettled for better error resilience
 	const results = await Promise.allSettled(
-		filteredPaths.map(async (entry) => await readContent(entry, deep, recurse))
+		filteredPaths.map(async (entry) => await readContent(entry, deep, recurse, { strict }))
 	);
 
-	// Log any failures
-	results
-		.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-		.forEach((r) => logger.error({ reason: r.reason }, 'Failed to read content entry'));
+	const failures: { path: string; error: unknown }[] = [];
+	results.forEach((result, index) => {
+		if (result.status === 'rejected') {
+			const entryPath = filteredPaths[index]?.path ?? path;
+			failures.push({ path: entryPath, error: result.reason });
+			logger.error({ err: result.reason, path: entryPath }, 'Failed to read content entry');
+		}
+	});
+	if (strict && failures.length > 0) {
+		const noun = failures.length === 1 ? 'entry' : 'entries';
+		throw new AggregateError(
+			failures.map((failure) => failure.error),
+			`Failed to read ${failures.length} content ${noun}: ${failures.map((failure) => failure.path).join(', ')}`
+		);
+	}
 
 	// Extract successful results
 	const pages = results
@@ -292,12 +330,14 @@ export async function listContent(
  * @param entry - File system entry to read
  * @param deep - Whether to deeply load nested pages
  * @param recurse - Whether to recursively process subdirectories
+ * @param options - strict: passed to the nested listContent
  * @returns Parsed content with metadata and nested pages
  */
 export async function readContent(
 	entry: FSEntry,
 	deep: boolean = false,
-	recurse: boolean = true
+	recurse: boolean = true,
+	options: ListContentOptions = {}
 ): Promise<Content> {
 	logger.info({ path: entry.path }, 'Reading content');
 
@@ -318,7 +358,7 @@ export async function readContent(
 
 	const pages =
 		(recurse || deep) && entry.stats.isDirectory()
-			? await listContent(entry.path, deep, false)
+			? await listContent(entry.path, deep, false, options)
 			: [];
 
 	return { html, meta, pages };

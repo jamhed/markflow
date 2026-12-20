@@ -44,7 +44,10 @@ export function createLinker(baseDir: string) {
 						const linksContent = await fs.readFile(linksFilePath, 'utf8');
 						combinedMarkdown += '\n\n' + linksContent;
 					} catch (error) {
-						logger.debug({ linksFile: linksFilePath, error }, 'Links file not found, skipping');
+						logger.debug(
+							{ linksFile: linksFilePath, err: error },
+							'Links file not found, skipping'
+						);
 					}
 				}
 

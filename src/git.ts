@@ -11,11 +11,7 @@ import type { FSEntry } from './files.js';
  * @param message - Context message
  */
 function logGitError(error: Error, message: string): void {
-	logger.warn({
-		msg: message,
-		errorName: error.name,
-		errorMessage: error.message
-	});
+	logger.warn({ err: error }, message);
 }
 
 type GitLocation = { dir: string; gitdir?: string; ref?: string };
