@@ -30,7 +30,34 @@ Fields like `created`, `modified` and `author` are populated from git.
 
 ## Code
 
-Code blocks are rendered with `shiki`.
+Code blocks are rendered with `shiki`, by default with the `material-theme-palenight` theme.
+Set a theme, or light and dark themes rendered as `--shiki-dark` CSS variables:
+
+```ts
+import { setCodeHighlighting } from 'markflow-svelte';
+
+setCodeHighlighting('github-dark');
+setCodeHighlighting({
+	themes: { light: 'github-light', dark: 'github-dark' },
+	defaultColor: false
+});
+```
+
+`new CodeProcessor(options)` takes the same argument.
+
+## Processors
+
+Content is parsed by an ordered registry of processor factories; the built-ins are keyed
+`meta` (`MetaProcessor`) and `code` (`CodeProcessor`). Every change clears the content cache.
+
+```ts
+import { addProcessor, replaceProcessor, removeProcessor, resetProcessors } from 'markflow-svelte';
+
+addProcessor(() => new MyProcessor(), 'mine'); // append, key optional
+replaceProcessor('code', () => new MyCodeProcessor()); // in place; throws if the key is not registered
+removeProcessor('mine'); // returns whether it was registered
+resetProcessors(); // restore the built-ins only
+```
 
 ## Front matter
 
