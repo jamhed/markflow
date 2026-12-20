@@ -8,18 +8,42 @@ import { Processor } from './processor.js';
 const DEFAULT_THEME: BundledTheme = 'material-theme-palenight';
 
 /**
+ * Code highlighting options: a single theme, or several themes keyed by color name
+ * (rendered as CSS variables, e.g. `--shiki-dark`)
+ */
+export type CodeProcessorOptions =
+	| { theme: BundledTheme }
+	| {
+			themes: { light: BundledTheme; dark: BundledTheme } & Partial<Record<string, BundledTheme>>;
+			defaultColor?: string | false;
+	  };
+
+type ThemeOptions =
+	| { theme: BundledTheme }
+	| { themes: Partial<Record<string, BundledTheme>>; defaultColor?: string | false };
+
+/**
  * Processor that adds syntax highlighting to code blocks using Shiki
  */
 export class CodeProcessor extends Processor {
-	private readonly theme: BundledTheme;
+	private readonly themeOptions: ThemeOptions;
 
 	/**
 	 * Creates a new code processor
-	 * @param theme - Shiki theme to use for syntax highlighting (default: material-theme-palenight)
+	 * @param options - Shiki theme name or theme options (default: material-theme-palenight)
 	 */
-	constructor(theme: BundledTheme = DEFAULT_THEME) {
+	constructor(options: BundledTheme | CodeProcessorOptions = DEFAULT_THEME) {
 		super();
-		this.theme = theme;
+		if (typeof options === 'string') {
+			this.themeOptions = { theme: options };
+		} else if ('themes' in options) {
+			this.themeOptions =
+				options.defaultColor === undefined
+					? { themes: options.themes }
+					: { themes: options.themes, defaultColor: options.defaultColor };
+		} else {
+			this.themeOptions = { theme: options.theme };
+		}
 	}
 
 	/**
@@ -31,7 +55,7 @@ export class CodeProcessor extends Processor {
 		const language = token.lang || 'text';
 		const html = await codeToHtml(token.text, {
 			lang: language,
-			theme: this.theme
+			...this.themeOptions
 		});
 
 		return {
